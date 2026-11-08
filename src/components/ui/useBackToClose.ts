@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 
 // VOLTAR FECHA O PAINEL (MOBILE-VOLTAR-001). No celular, painel/folha/modal parece uma TELA: o gesto de voltar do
 // iPhone (deslizar da borda), o botão voltar do Android e o "voltar" do navegador devem fechá-lo — antes saíam
@@ -13,7 +13,12 @@ import { useEffect, useRef } from 'react'
 // A entrada leva junto o estado interno do Next (spread de history.state), então o popstate dele restaura a
 // MESMA página, sem recarregar nem buscar nada.
 
-type Entry = { id: string; close: () => void; closedByBack: boolean }
+//
+// Fechou porque tocou num LINK? Não pode haver history.back(): ele corre junto com a navegação do Next e a
+// desfaz (o toque no andar "não ia"). Nesse caso o link usa `replace`, que troca a entrada do painel pela
+// página nova, e chama a função devolvida pelo hook ANTES de fechar, para a entrada não ser retirada.
+
+type Entry = { id: string; close: () => void; historySettled: boolean }
 
 const stack: Entry[] = []
 let ignorePops = 0
@@ -24,26 +29,28 @@ function onPopState() {
   if (ignorePops > 0) { ignorePops--; return }
   const top = stack.pop()
   if (!top) return
-  top.closedByBack = true
+  top.historySettled = true
   top.close()
 }
 
 export function useBackToClose(onClose: () => void, enabled = true) {
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
+  const entryRef = useRef<Entry | null>(null)
 
   useEffect(() => {
     if (!enabled || typeof window === 'undefined') return
     if (!listening) { window.addEventListener('popstate', onPopState); listening = true }
 
-    const entry: Entry = { id: `ed-sheet-${++seq}`, close: () => onCloseRef.current(), closedByBack: false }
+    const entry: Entry = { id: `ed-sheet-${++seq}`, close: () => onCloseRef.current(), historySettled: false }
+    entryRef.current = entry
     stack.push(entry)
     window.history.pushState({ ...(window.history.state ?? {}), __edSheet: entry.id }, '')
 
     return () => {
       const i = stack.indexOf(entry)
       if (i >= 0) stack.splice(i, 1)
-      if (entry.closedByBack) return
+      if (entry.historySettled) return
       // Só retira a entrada se ela ainda é a atual: se o painel sumiu porque a pessoa navegou para outra página,
       // voltar aqui a mandaria de volta para a página anterior.
       if (window.history.state?.__edSheet === entry.id) {
@@ -52,4 +59,8 @@ export function useBackToClose(onClose: () => void, enabled = true) {
       }
     }
   }, [enabled])
+
+  return useCallback(() => {
+    if (entryRef.current) entryRef.current.historySettled = true
+  }, [])
 }

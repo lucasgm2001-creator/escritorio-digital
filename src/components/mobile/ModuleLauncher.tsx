@@ -15,7 +15,7 @@ export function ModuleLauncher({ open, onClose }: { open: boolean; onClose: () =
   const pathname = usePathname()
   const ma = useModuleAccess()   // sem provider = mostra tudo (fail-open); com provider, "Sem acesso" some
   const modules = ma ? visibleNavModules(NAV_MODULES, ma.access, ma.canManageTeam) : NAV_MODULES
-  useBackToClose(onClose, open)   // voltar fecha o menu em vez de sair da página
+  const keepHistoryEntry = useBackToClose(onClose, open)   // voltar fecha o menu em vez de sair da página
   if (!open) return null
 
   return (
@@ -36,7 +36,12 @@ export function ModuleLauncher({ open, onClose }: { open: boolean; onClose: () =
               <Link
                 key={m.href}
                 href={m.href}
-                onClick={onClose}
+                replace
+                onClick={e => {
+                  if (pathname === m.href) e.preventDefault()   // já está neste andar: só fecha o menu
+                  else keepHistoryEntry()
+                  onClose()
+                }}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
                   'flex flex-col items-center justify-center gap-2 aspect-square rounded-bento border p-3 text-center transition-colors [-webkit-tap-highlight-color:transparent]',

@@ -19,6 +19,7 @@ import {
   PhoneMissed,
   PhoneOff,
   Send,
+  Trophy,
   Video,
   FileText,
   RefreshCcw,
@@ -29,8 +30,11 @@ import {
 } from 'lucide-react'
 import { Portal } from '@/components/ui/Portal'
 import { useDialog } from '@/components/ui/useDialog'
+import { useToast } from '@/components/ui/toast'
 import { cn } from '@/lib/utils'
-import { updateLeadSituationAction } from './lead-write-actions'
+import type { BillingCadence } from '@/lib/commission/billing'
+import { closeSaleFromSituationAction, updateLeadSituationAction } from './lead-write-actions'
+import { WonPlanModal } from './WonPlanModal'
 import {
   LAST_ACTION_LABEL, NEXT_ACTION_LABEL, deriveFollowupState, nextContactFromWhen, normalizeDueTime,
   suggestedStageFromSituation,
@@ -43,7 +47,7 @@ import { ALL_COLUMNS } from './types'
 // essenciais em chips, salvável em <20s. Reusado pela "Ação rápida" do Radar e ao concluir tarefa com lead.
 // Ao concluir tarefa: `onSkip` conclui só a tarefa (não obriga). Salvar chama a action (autoridade no servidor).
 
-export type ContactAction = 'ligacao' | 'whatsapp' | 'agendamento' | 'reuniao' | 'proposta' | 'followup' | 'cliente_contatou'
+export type ContactAction = 'ligacao' | 'whatsapp' | 'agendamento' | 'reuniao' | 'proposta' | 'followup' | 'cliente_contatou' | 'fechou'
 
 type OptionTone = 'neutral' | 'success' | 'warning' | 'danger' | 'hot'
 type IconOption<T extends string> = { key: T; label: string; icon: LucideIcon; tone?: OptionTone }
@@ -56,6 +60,7 @@ const CONTACT_ACTIONS: (IconOption<ContactAction> & { summary: string })[] = [
   { key: 'proposta', label: 'Proposta', summary: 'Proposta atualizada', icon: FileText },
   { key: 'followup', label: 'Follow-up', summary: 'Follow-up realizado', icon: RefreshCcw },
   { key: 'cliente_contatou', label: 'Cliente entrou em contato', summary: 'Cliente entrou em contato', icon: UserRound },
+  { key: 'fechou', label: 'Fechou', summary: 'Venda fechada', icon: Trophy, tone: 'success' },
 ]
 
 const RESULT_OPTIONS: Record<ContactAction, (IconOption<LastAction> & { response: LeadResponse })[]> = {
@@ -114,6 +119,7 @@ const RESULT_OPTIONS: Record<ContactAction, (IconOption<LastAction> & { response
     { key: 'agendamento_pediu_retorno', label: 'Pediu retorno', response: 'sim', icon: RefreshCcw, tone: 'neutral' },
     { key: 'agendamento_recusado', label: 'Não quis marcar', response: 'nao', icon: Ban, tone: 'danger' },
   ],
+  fechou: [],   // não tem resultado a escolher: o próximo passo é o fechamento (plano, valor, pagamento)
 }
 
 const AUTO_NO_PERCEPTION_RESULTS = new Set<LastAction>([
@@ -315,8 +321,14 @@ export function SituationDrawer({ lead, sourceTaskId = null, taskContext, initia
   const [syncCal, setSyncCal] = useState<boolean | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [planOpen, setPlanOpen] = useState(false)
   const { ref, dialogProps } = useDialog<HTMLDivElement>(onClose)
+  const { toast } = useToast()
 
+  // "Fechou" pula as perguntas de acompanhamento: quem fechou não tem resultado, percepção nem próxima ação.
+  // Lead já em Venda Fechada só registra o contato — sem plano, para não sugerir uma segunda venda.
+  const fechou = contactAction === 'fechou'
+  const jaFechado = lead.status === 'fechado'
   const resultOptions = contactAction ? RESULT_OPTIONS[contactAction] : []
   const needsWhen = nextAction !== 'nenhuma'
   // MESMA regra do servidor para saber que tarefa vai nascer — se divergisse, o botão mostraria um padrão
@@ -324,19 +336,39 @@ export function SituationDrawer({ lead, sourceTaskId = null, taskContext, initia
   const proximaEhReuniao = nextAction === 'reuniao_marcada' || lastAction === 'agendamento_confirmado'
   const proximaKind = proximaEhReuniao ? 'reuniao' : taskKindForNextAction(nextAction)
   const syncCalEfetivo = syncCal ?? syncCalendarPadrao(proximaKind)
-  const skipsPerception = !!lastAction && AUTO_NO_PERCEPTION_RESULTS.has(lastAction)
+  const skipsPerception = fechou || (!!lastAction && AUTO_NO_PERCEPTION_RESULTS.has(lastAction))
   const summaryResult = contactAction && lastAction ? RESULT_OPTIONS[contactAction].find(o => o.key === lastAction)?.label ?? LAST_ACTION_LABEL[lastAction] : null
   const summaryWhen = needsWhen ? whenLabel(when, date, time) : null
-  const hasSummary = !!contactAction || !!summaryResult || !!temperature || nextAction !== 'nenhuma' || !!summaryWhen
+  const hasSummary = !fechou && (!!contactAction || !!summaryResult || !!temperature || nextAction !== 'nenhuma' || !!summaryWhen)
   const suggestedStage = lastAction ? suggestedStageFromSituation(lastAction, lead.status ?? '', nextAction, temperature) : null
   const suggestedStageLabel = suggestedStage ? ALL_COLUMNS.find(column => column.key === suggestedStage)?.label ?? suggestedStage : null
 
   function selectContactAction(action: ContactAction) {
     setContactAction(action)
-    setLastAction(null)
-    setResponse(null)
+    setLastAction(action === 'fechou' ? 'fechou' : null)
+    setResponse(action === 'fechou' ? 'sim' : null)
     setTemperature(null)
+    if (action === 'fechou') { setNextAction('nenhuma'); setWhen(null); setDate('') }
     setError(null)
+  }
+
+  async function confirmSale(planoId: string | null, customValueUsd: number | null, veioPorIndicacao: boolean, cadence: BillingCadence, planoRotulo: string) {
+    setPlanOpen(false)
+    setSaving(true); setError(null)
+    const res = await closeSaleFromSituationAction({
+      leadId: lead.id, sourceTaskId, planoId, customValueUsd, veioPorIndicacao, cadence, planoRotulo, note: note.trim() || null,
+    })
+    setSaving(false)
+    if (!res.ok) { setError(res.error); return }
+    for (const n of res.notes) toast({ type: n.type, message: n.message })
+    const nowIso = new Date().toISOString()
+    onSaved?.({
+      nextTask: null,
+      patch: {
+        status: res.status, stage_changed_at: nowIso, current_situation: note.trim() || LAST_ACTION_LABEL.fechou,
+        last_action: 'fechou', next_action: 'nenhuma', followup_state: 'fechado', situation_updated_at: nowIso, next_contact: null,
+      },
+    })
   }
 
   function selectResult(option: { key: LastAction; response: LeadResponse }) {
@@ -352,8 +384,9 @@ export function SituationDrawer({ lead, sourceTaskId = null, taskContext, initia
 
   async function save() {
     if (!contactAction) { setError('Escolha a ação realizada.'); return }
+    if (fechou && !jaFechado) { setError(null); setPlanOpen(true); return }
     if (!lastAction) { setError('Escolha o resultado da ação.'); return }
-    if (!temperature) { setError('Escolha sua percepção do cliente.'); return }
+    if (!fechou && !temperature) { setError('Escolha sua percepção do cliente.'); return }
     if (needsWhen && !when) { setError('Escolha quando realizar a próxima ação.'); return }
     if (when === 'data' && !date) { setError('Escolha a data da próxima ação.'); return }
     if (time && !normalizeDueTime(time)) { setError('Horário inválido. Use HH:MM.'); return }
@@ -378,9 +411,10 @@ export function SituationDrawer({ lead, sourceTaskId = null, taskContext, initia
       const followup_state = deriveFollowupState(lastAction, nextAction, needsWhen ? when : null)
       const patch: Record<string, unknown> = {
         current_situation: note.trim() || LAST_ACTION_LABEL[lastAction],
-        last_action: lastAction, next_action: nextAction, temperature, followup_state,
+        last_action: lastAction, next_action: nextAction, followup_state,
         situation_updated_at: new Date().toISOString(),
       }
+      if (temperature) patch.temperature = temperature
       if (suggestedStage) {
         patch.status = suggestedStage
         patch.stage_changed_at = new Date().toISOString()
@@ -392,6 +426,7 @@ export function SituationDrawer({ lead, sourceTaskId = null, taskContext, initia
   }
 
   return (
+    <>
     <Portal>
       <div className="fixed inset-0 z-[300] flex items-end sm:items-center justify-center p-0 sm:p-4 pt-[env(safe-area-inset-top)]">
         <div className="absolute inset-0 bg-black/50" onClick={onClose} />
@@ -419,13 +454,23 @@ export function SituationDrawer({ lead, sourceTaskId = null, taskContext, initia
               ))}
             </Group>
 
-            <Group label="2. Resultado da ação">
-              {resultOptions.length > 0
-                ? resultOptions.map(a => (
-                  <OptionChip key={`${contactAction}-${a.key}`} option={a} active={lastAction === a.key} onClick={() => selectResult(a)} />
-                ))
-                : <p className="text-note text-bento-muted">Escolha primeiro a ação realizada.</p>}
-            </Group>
+            {fechou && (
+              <div className="rounded-bento border border-lime/20 bg-lime/[0.05] px-3 py-2.5 text-note text-bento-dim">
+                {jaFechado
+                  ? 'Este lead já está em venda fechada. O contato fica registrado, sem criar outra venda.'
+                  : 'Na próxima tela você escolhe o plano, o valor e como o cliente paga. O lead vira cliente e as tarefas dele são encerradas.'}
+              </div>
+            )}
+
+            {!fechou && (
+              <Group label="2. Resultado da ação">
+                {resultOptions.length > 0
+                  ? resultOptions.map(a => (
+                    <OptionChip key={`${contactAction}-${a.key}`} option={a} active={lastAction === a.key} onClick={() => selectResult(a)} />
+                  ))
+                  : <p className="text-note text-bento-muted">Escolha primeiro a ação realizada.</p>}
+              </Group>
+            )}
 
             {!skipsPerception && (
               <Group label="3. Como você sentiu o cliente?">
@@ -435,7 +480,7 @@ export function SituationDrawer({ lead, sourceTaskId = null, taskContext, initia
               </Group>
             )}
 
-            <Group label="4. Próxima ação">
+            {!fechou && <Group label="4. Próxima ação">
               {NEXT_OPTIONS.map(a => (
                 <button key={a} type="button" onClick={() => { setNextAction(a); setError(null) }}
                   className={cn(
@@ -452,13 +497,13 @@ export function SituationDrawer({ lead, sourceTaskId = null, taskContext, initia
                       : NEXT_ACTION_LABEL[a]}
                 </button>
               ))}
-            </Group>
+            </Group>}
 
             {/* "Nenhuma" encerra a tarefa e não cria outra: o lead sai de Hoje, de Atrasado e de Próximas
                 de uma vez. Era o caminho silencioso que deixou 95 leads fora do fluxo de trabalho — 9 deles
                 atualizados nesta semana. Agora o formulário diz o que vai acontecer ANTES de salvar, e a
                 aba Atrasado passou a mostrá-los no grupo da própria fase, em "Sem próximo passo". */}
-            {nextAction === 'nenhuma' && (
+            {nextAction === 'nenhuma' && !fechou && (
               <div className="rounded-bento border border-amber-500/30 bg-amber-500/[0.06] px-3 py-2.5">
                 <p className="text-note text-amber-200">Sem próxima ação, este lead fica sem tarefa.</p>
                 <p className="mt-0.5 font-tech text-caption text-bento-muted">
@@ -468,7 +513,7 @@ export function SituationDrawer({ lead, sourceTaskId = null, taskContext, initia
               </div>
             )}
 
-            {lastAction && (
+            {lastAction && !fechou && (
               <div className="rounded-bento border border-lime/20 bg-lime/[0.05] p-3">
                 <p className="text-caption font-tech uppercase tracking-label text-lime-fg">O que será atualizado</p>
                 <div className="mt-2 space-y-1.5 text-note text-bento-dim">
@@ -487,7 +532,7 @@ export function SituationDrawer({ lead, sourceTaskId = null, taskContext, initia
               </p>
             )}
 
-            {sourceTaskId && (
+            {sourceTaskId && !fechou && (
               <p className="rounded-btn border border-blue-500/20 bg-blue-500/[0.06] px-3 py-2 text-caption leading-relaxed text-blue-200/80">
                 <strong className="font-semibold text-blue-200">Sem acúmulo:</strong>{' '}
                 “Aguardar cliente” encerra esta tentativa sem criar pendência. Se você definir um novo contato,
@@ -552,7 +597,7 @@ export function SituationDrawer({ lead, sourceTaskId = null, taskContext, initia
             )}
 
             <div className="space-y-1.5">
-              <p className="text-caption font-tech uppercase tracking-label text-bento-muted">6. Observação</p>
+              <p className="text-caption font-tech uppercase tracking-label text-bento-muted">{fechou ? 'Observação' : '6. Observação'}</p>
               <textarea value={note} onChange={e => setNote(e.target.value)} rows={2} placeholder="O que aconteceu nesta interação?"
                 className="w-full bg-bento-bg border border-bento-border rounded-btn px-3 py-2 text-sm text-bento-text placeholder:text-bento-muted focus:outline-none focus:border-lime resize-none" />
               <p className="text-caption text-bento-muted">Fica salva permanentemente nas Observações do lead. Ex.: vai conversar com o sócio, pediu retorno sexta.</p>
@@ -577,7 +622,7 @@ export function SituationDrawer({ lead, sourceTaskId = null, taskContext, initia
           <div className="flex shrink-0 items-center gap-2 border-t border-bento-border px-5 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
             <button type="button" onClick={save} disabled={saving}
               className="bento-btn px-4 min-h-control rounded-btn text-sm font-semibold flex-1 disabled:opacity-50">
-              {saving ? 'Salvando…' : 'Salvar'}
+              {saving ? 'Salvando…' : fechou && !jaFechado ? 'Continuar para o fechamento' : 'Salvar'}
             </button>
             {onSkip && (
               <button type="button" onClick={onSkip} disabled={saving}
@@ -589,5 +634,7 @@ export function SituationDrawer({ lead, sourceTaskId = null, taskContext, initia
         </div>
       </div>
     </Portal>
+    {planOpen && <WonPlanModal leadName={lead.name} onConfirm={confirmSale} onCancel={() => setPlanOpen(false)} />}
+    </>
   )
 }

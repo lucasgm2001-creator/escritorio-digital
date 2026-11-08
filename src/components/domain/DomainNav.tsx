@@ -10,12 +10,13 @@ import type { DomainConfig, DomainKey } from '@/lib/domain/nav'
 // Rail/lista de seções GENÉRICA (rail no desktop/iPad, conteúdo do bottom sheet no mobile).
 // Aceita configKey (admin/tráfego — registro estático) OU um config já resolvido (Workspace do Cliente,
 // cujos hrefs dependem do id e são montados no cliente).
-export function DomainNav({ configKey, config: configProp, subtitle, className, hideHeader, onNavigate }: {
+export function DomainNav({ configKey, config: configProp, subtitle, className, hideHeader, replaceHistory, onNavigate }: {
   configKey?: DomainKey
   config?: DomainConfig
   subtitle?: string | null
   className?: string
   hideHeader?: boolean
+  replaceHistory?: boolean   // dentro da folha do celular: a página nova ocupa a entrada de histórico da folha
   onNavigate?: () => void
 }) {
   const pathname = usePathname()
@@ -47,6 +48,7 @@ export function DomainNav({ configKey, config: configProp, subtitle, className, 
                   <Link
                     key={section.key}
                     href={section.href}
+                    replace={replaceHistory}
                     onClick={onNavigate}
                     aria-current={active ? 'page' : undefined}
                     className={cn(

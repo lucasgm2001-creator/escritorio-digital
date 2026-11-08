@@ -11,7 +11,7 @@ import { logStageEvent } from '@/lib/stageEvents'
 import { saveLeadHistory, type LeadHistoryInput } from '@/lib/commission/actions'
 import { resolveRate } from '@/lib/commission/calc'
 import type { FxConfig } from '@/lib/commission/types'
-import { cadenceOf, type BillingCadence } from '@/lib/commission/billing'
+import { cadenceOf, cadenceLabel, type BillingCadence } from '@/lib/commission/billing'
 import { moveLead, type ActionNote, type MovableLead } from './leadActions'
 import { eventBus, createDomainEvent } from '@/lib/events/runtime'
 import {
@@ -131,7 +131,7 @@ export async function updateLeadAction(leadId: string, patch: Record<string, unk
 // Move um lead de fase — reusa moveLead (won-flow/comissão/histórico) sem duplicar nada.
 export async function moveLeadAction(
   lead: MovableLead, newStatus: LeadStatus, planoId: string | null = null, customWeeklyUsd: number | null = null,
-  veioPorIndicacao = false, cadence?: BillingCadence,
+  veioPorIndicacao = false, cadence?: BillingCadence, planoRotulo: string | null = null,
 ): Promise<Res<{ notes: ActionNote[] }>> {
   const g = await guard('edit', DENY_EDIT)
   if (!g.context) return { ok: false, error: g.error }
@@ -140,8 +140,8 @@ export async function moveLeadAction(
   let avulso: number | null = null
   if (customWeeklyUsd != null) {
     const v = Number(customWeeklyUsd)
-    if (!Number.isFinite(v) || v <= 0) return { ok: false, error: 'Informe um valor semanal válido para o plano personalizado.' }
-    if (v > 100_000) return { ok: false, error: 'Valor semanal fora do limite.' }
+    if (!Number.isFinite(v) || v <= 0) return { ok: false, error: 'Informe um valor válido para o plano.' }
+    if (v > 100_000) return { ok: false, error: 'Valor do plano fora do limite.' }
     avulso = Math.round(v * 100) / 100
   }
   const session = createClient()
@@ -174,7 +174,49 @@ export async function moveLeadAction(
   const cad = cadenceOf({ billing_every: cadence?.every ?? null, billing_unit: cadence?.unit ?? null })
   const res = await moveLead(supabase as Parameters<typeof moveLead>[0], ownedLead as MovableLead, newStatus, g.context.profile?.name ?? '—', stages, planoId, g.context.user.id, g.context.activeTeamId, avulso, cad)
   if (!res.ok) return { ok: false, error: res.error ?? 'Não foi possível mover o lead.' }
+  // Registra QUAL plano foi vendido: com valor diferente do catálogo o cliente fica sem plano_id, e o nome se
+  // perderia. Histórico apenas — best-effort, a venda já está gravada.
+  const rotulo = planoRotulo?.trim().slice(0, 40)
+  if (rotulo && ownedLead.status !== newStatus) {
+    const { error: planoErr } = await supabase.from('activities').insert({
+      type: 'lead',
+      description: `Venda de ${ownedLead.name}: ${rotulo}${avulso != null ? ` · US$ ${avulso}` : ''} · ${cadenceLabel(cad)}`,
+      user_name: g.context.profile?.name ?? null, user_id: g.context.user.id, entity_id: lead.id,
+      team_id: g.context.activeTeamId,
+    })
+    if (planoErr) console.error('[moveLeadAction] plano vendido:', planoErr.message)
+  }
   return { ok: true, notes: res.notes }
+}
+
+// "Fechou" no Registrar contato: mesma venda do funil (plano e confirmação já escolhidos no WonPlanModal) +
+// o registro do contato na situação do lead. A venda vem primeiro: se ela falhar, nada é registrado como fechado.
+export async function closeSaleFromSituationAction(input: {
+  leadId: string
+  sourceTaskId?: string | null
+  planoId: string | null
+  customValueUsd: number | null
+  veioPorIndicacao: boolean
+  cadence: BillingCadence
+  planoRotulo: string
+  note?: string | null
+}): Promise<Res<{ notes: ActionNote[]; status: LeadStatus }>> {
+  const g = await guard('edit', DENY_EDIT)
+  if (!g.context) return { ok: false, error: g.error }
+  // Sem plano e sem valor o won-flow cairia no plano padrão do catálogo — venda com valor que ninguém escolheu.
+  if (!input.planoId && input.customValueUsd == null) return { ok: false, error: 'Escolha o plano e o valor da venda.' }
+  const status = wonSlug(await getStages()) as LeadStatus
+  const moved = await moveLeadAction({ id: input.leadId } as MovableLead, status, input.planoId, input.customValueUsd, input.veioPorIndicacao, input.cadence, input.planoRotulo)
+  if (!moved.ok) return moved
+  const note = input.note?.trim() || null
+  const situation = await updateLeadSituationAction({
+    leadId: input.leadId, sourceTaskId: input.sourceTaskId ?? null, lastAction: 'fechou', nextAction: 'nenhuma',
+    response: 'sim', note, currentSituation: note,
+  })
+  const notes = situation.ok
+    ? moved.notes
+    : [...moved.notes, { message: `Venda registrada, mas o contato não foi salvo: ${situation.error}`, type: 'error' as const }]
+  return { ok: true, notes, status }
 }
 
 // Excluir lead (SOFT DELETE global, F4) — OWNER-ONLY (o RPC soft_delete_lead valida via require_owner). Não

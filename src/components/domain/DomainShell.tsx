@@ -27,7 +27,7 @@ export function DomainShell({ configKey, config: configProp, visibleSectionKeys,
   children: React.ReactNode
 }) {
   const [sheetOpen, setSheetOpen] = useState(false)
-  useBackToClose(() => setSheetOpen(false), sheetOpen)   // voltar fecha o menu do celular
+  const keepHistoryEntry = useBackToClose(() => setSheetOpen(false), sheetOpen)   // voltar fecha o menu do celular
   const pathname = usePathname()
   const resolved = configProp ?? DOMAIN_CONFIGS[configKey!]
   // Filtro de seções por PERMISSÃO (HOTFIX-ADMIN-001): recebe só as CHAVES (serializável) e resolve/filtra AQUI, no
@@ -115,7 +115,7 @@ export function DomainShell({ configKey, config: configProp, visibleSectionKeys,
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <DomainNav config={config} subtitle={subtitle} className="flex flex-col overflow-hidden" hideHeader onNavigate={() => setSheetOpen(false)} />
+            <DomainNav config={config} subtitle={subtitle} className="flex flex-col overflow-hidden" hideHeader replaceHistory onNavigate={() => { keepHistoryEntry(); setSheetOpen(false) }} />
           </div>
         </div>
       )}
