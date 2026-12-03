@@ -10,7 +10,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   ChevronLeft, ChevronRight, Plus, Lock, Unlock, Wallet, DollarSign, RefreshCw,
-  Receipt, Handshake, Download, Users,
+  Receipt, Handshake, Download, Users, Trash2, Sparkles,
 } from 'lucide-react'
 import { createClient } from '@/lib/supabase/client'
 import { useSave } from '@/lib/useSave'
@@ -21,9 +21,10 @@ import {
   deleteMeetingAction, updateMeetingAction,
   updateRenewalBonusAction,
   updateUpgradeCommissionAction,
+  createAdhocCommissionAction, deleteAdhocCommissionAction,
 } from '../compensation-write-actions'
 import { cn } from '@/lib/utils'
-import { monthlySummary, resolveRate, dealTotal, pendingCommission } from '@/lib/commission/calc'
+import { monthlySummary, resolveRate, dealTotal, pendingCommission, weekOriginLabel } from '@/lib/commission/calc'
 import { meetingCommissionCounts } from '@/lib/commission/constants'
 import { payWeekMessage } from '@/lib/commission/actions'
 import type { SalaryPeriod, WeeklyPayment, FxConfig, DealStatus } from '@/lib/commission/types'
@@ -75,9 +76,6 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
   const [savingSal, setSavingSal] = useState(false)
   const [salError, setSalError] = useState('')
   const [renewalEnabled, setRenewalEnabled] = useState(false)
-  // Valor do bônus vem da configuração vigente do colaborador (collaborator_compensation_settings),
-  // nunca hardcodado na tela. O fallback só existe para o vendedor que ainda não tem linha de config.
-  const [renewalValue, setRenewalValue] = useState(50)
   const [savingRenewal, setSavingRenewal] = useState(false)
   const [upgradeEnabled, setUpgradeEnabled] = useState(false)
   const [savingUpgrade, setSavingUpgrade] = useState(false)
@@ -88,6 +86,12 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
   const [savingDeal, setSavingDeal] = useState(false)
   const [dealError, setDealError] = useState('')
   const [statusBusyId, setStatusBusyId] = useState<string | null>(null)
+
+  // Form comissão avulsa (nome + valor + data em que conta)
+  const [showNewAdhoc, setShowNewAdhoc] = useState(false)
+  const [adhocForm, setAdhocForm] = useState({ name: '', valor: '', paidOn: todayISO() })
+  const [savingAdhoc, setSavingAdhoc] = useState(false)
+  const [adhocError, setAdhocError] = useState('')
 
   // Form reunião
   const [showNewMeeting, setShowNewMeeting] = useState(false)
@@ -104,7 +108,7 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
       supabase.from('fx_config').select('cotacao_manual, cotacao_travada, cotacao_referencia').eq('id', 1).maybeSingle(),
       supabase.from('clients').select('id, name, status').order('name'),
       supabase.from('leads').select('id, name').order('name'),
-      supabase.from('collaborator_compensation_settings').select('renewal_bonus_enabled, renewal_bonus_value, upgrade_commission_enabled')
+      supabase.from('collaborator_compensation_settings').select('renewal_bonus_enabled, upgrade_commission_enabled')
         .eq('seller_id', sellerId).lte('effective_from', todayISO()).order('effective_from', { ascending: false }).limit(1).maybeSingle(),
     ])
 
@@ -127,7 +131,6 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
     setClients((cliRes.data ?? []) as { id: string; name: string }[])
     setLeads((leadRes.data ?? []) as { id: string; name: string }[])
     setRenewalEnabled(!!renewalRes.data?.renewal_bonus_enabled)
-    setRenewalValue(renewalRes.data?.renewal_bonus_value != null ? Number(renewalRes.data.renewal_bonus_value) : 50)
     setUpgradeEnabled(!!renewalRes.data?.upgrade_commission_enabled)
 
     const dealIds = ds.map(d => d.id)
@@ -158,7 +161,7 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
     setSavingRenewal(false)
     if (result.error) { toast({ type: 'error', message: result.error.message }); return }
     setRenewalEnabled(enabled)
-    toast({ type: 'success', message: enabled ? 'Bônus trimestral de US$ 50 ativado.' : 'Bônus de renovação desativado.' })
+    toast({ type: 'success', message: enabled ? 'Bônus de renovação ativado (US$ 50 na 1ª, US$ 25 na 2ª).' : 'Bônus de renovação desativado.' })
   }
 
   const changeUpgrade = async (enabled: boolean) => {
@@ -200,7 +203,15 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
   const vazio = summary.totalUsd === 0
   // Comissões pendentes das primeiras 4 semanas (reusa pendingCommission → dealTotal). Fonte única do total,
   // da contagem e das semanas restantes — substitui o cálculo inline que reimplementava a mesma conta.
-  const pending = pendingCommission(deals, weeks)
+  // Comissão avulsa é lançamento manual, não venda: fica fora de "Vendas" e "Por cliente" e tem bloco próprio.
+  const saleDeals = deals.filter(d => d.kind !== 'avulsa')
+  const adhocDeals = deals.filter(d => d.kind === 'avulsa')
+  const adhocWeekByDeal = new Map(weeks.filter(w => w.kind === 'avulsa').map(w => [w.dealId, w]))
+  const adhocOfMonth = adhocDeals
+    .map(d => ({ deal: d, week: adhocWeekByDeal.get(d.id) }))
+    .filter((x): x is { deal: DealUI; week: WeeklyPayment } => !!x.week && x.week.paidOn.slice(0, 7) === `${refDate.year}-${pad2(refDate.month)}`)
+    .sort((a, b) => (a.week.paidOn < b.week.paidOn ? 1 : -1))
+  const pending = pendingCommission(saleDeals, weeks)
   const semanasPendentes = pending.semanasPendentesTotais
   const monthPrefix = `${refDate.year}-${pad2(refDate.month)}`
   // Comissão por SEMANA do mês (US$25/semana), com o cliente de origem. Só exibição.
@@ -376,6 +387,35 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
     return true
   }
 
+  // ── Comissão avulsa ────────────────────────────────────────────────────────────
+  const addAdhoc = async () => {
+    setAdhocError('')
+    const valor = parseFloat(adhocForm.valor.replace(',', '.'))
+    if (!adhocForm.name.trim()) { setAdhocError('Informe o nome da comissão.'); return }
+    if (isNaN(valor) || valor <= 0) { setAdhocError('Informe um valor maior que zero.'); return }
+    if (!adhocForm.paidOn) { setAdhocError('Informe a data.'); return }
+    setSavingAdhoc(true)
+    const res = await createAdhocCommissionAction({ sellerId, name: adhocForm.name, valorUsd: valor, paidOn: adhocForm.paidOn, rate: currentRate })
+    setSavingAdhoc(false)
+    if (res.error || !res.deal || !res.week) { setAdhocError(res.error?.message ?? 'Não foi possível lançar a comissão.'); return }
+    setDeals(prev => [toDealUI(res.deal as Parameters<typeof toDealUI>[0]), ...prev])
+    setWeeks(prev => [...prev, toWeek(res.week as Parameters<typeof toWeek>[0], 'avulsa')])
+    setShowNewAdhoc(false)
+    setAdhocForm({ name: '', valor: '', paidOn: todayISO() })
+    toast({ type: 'success', message: `Comissão avulsa de ${usd(valor)} lançada em ${fmtDayMonthYear(adhocForm.paidOn)}.` })
+  }
+
+  const deleteAdhoc = async (deal: DealUI) => {
+    if (!confirm(`Remover a comissão avulsa "${deal.clientName ?? ''}"?`)) return
+    await save({
+      optimistic: () => { setDeals(ds => ds.filter(d => d.id !== deal.id)); setWeeks(ws => ws.filter(w => w.dealId !== deal.id)) },
+      run: () => deleteAdhocCommissionAction(deal.id),
+      rollback: () => { void load() },
+      success: 'Comissão avulsa removida.',
+      error: 'Não foi possível remover a comissão',
+    })
+  }
+
   // ── Lançar / remover reunião ───────────────────────────────────────────────────
   const addMeeting = async () => {
     setMeetingError('')
@@ -449,8 +489,7 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
       rows.push({ sort: m.metOn, dia: fmtDayMonth(m.metOn), acao: 'Reunião', cliente: m.clientName || '—', usd: m.valorUsd }))
     weeks.filter(w => w.paidOn.slice(0, 7) === mp).forEach(w => {
       const d = dealById.get(w.dealId)
-      const action = d?.kind === 'upgrade' ? `Upgrade · parcela ${w.numeroSemana}`
-        : d?.kind === 'renewal' ? 'Bônus de renovação' : `Semana ${w.numeroSemana} (venda)`
+      const action = weekOriginLabel(d?.kind ?? 'sale', w.numeroSemana)
       rows.push({ sort: w.paidOn, dia: fmtDayMonth(w.paidOn), acao: action, cliente: d?.clientName || '—', usd: w.valorUsd })
     })
     rows.sort((a, b) => (a.sort < b.sort ? -1 : 1))
@@ -475,7 +514,7 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
     doc.text(`${brl(summary.totalBrl)}  (cotação R$ ${rateStr})`, 14, 74)
     doc.setFontSize(10); doc.setTextColor(...dark)
     // Valores COM as quantidades do mês ao lado (qtd × valor unitário = valor exibido).
-    doc.text(`Salário: ${usd(summary.salaryUsd)}  Vendas (${summary.salesWeeksCount} sem.): ${usd(summary.salesCommissionUsd)}  Upgrade: ${usd(summary.upgradeBonusUsd)}  Renovação: ${usd(summary.renewalBonusUsd)}`, 14, 82)
+    doc.text(`Salário: ${usd(summary.salaryUsd)}  Vendas (${summary.salesWeeksCount} sem.): ${usd(summary.salesCommissionUsd)}  Upgrade: ${usd(summary.upgradeBonusUsd)}  Renovação: ${usd(summary.renewalBonusUsd)}  Avulsa: ${usd(summary.adhocUsd)}`, 14, 82)
     doc.setTextColor(90, 90, 90)
     doc.text(`Reuniões no mês: ${summary.meetingsCount}    Semanas de venda pagas: ${summary.salesWeeksCount}    Vendas no mês: ${vendasMes}`, 14, 88)
 
@@ -507,7 +546,7 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
   const sellerClients = (() => {
     const seen = new Set<string>()
     const out: { id: string; name: string }[] = []
-    for (const d of deals) {
+    for (const d of saleDeals) {
       const nm = (d.clientName || '').trim()
       if (!nm) continue
       const c = clients.find(x => x.name.toLowerCase() === nm.toLowerCase())
@@ -539,6 +578,7 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
             { label: `Vendas (${summary.salesWeeksCount} sem.)`, u: summary.salesCommissionUsd, b: summary.salesCommissionBrl },
             { label: 'Bônus de upgrade', u: summary.upgradeBonusUsd, b: summary.upgradeBonusBrl },
             { label: 'Bônus de renovação', u: summary.renewalBonusUsd, b: summary.renewalBonusBrl },
+            { label: 'Comissão avulsa', u: summary.adhocUsd, b: summary.adhocBrl },
           ].map(r => (
             <div key={r.label} className="flex items-center justify-between py-2 border-b border-bento-border/40">
               <span className="text-xs text-bento-muted">{r.label}</span>
@@ -604,12 +644,12 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
       </Collapsible>
 
       <Collapsible icon={<RefreshCw className="w-4 h-4 text-lime-fg" />} title="Renovação trimestral"
-        peek={renewalEnabled ? `Ativa · ${usd(renewalValue)}` : 'Desativada'} open={!!open.renewal} onToggle={() => toggle('renewal')}>
+        peek={renewalEnabled ? 'Ativa · US$ 50 + US$ 25' : 'Desativada'} open={!!open.renewal} onToggle={() => toggle('renewal')}>
         <div className="rounded-btn border border-bento-border/60 bg-bento-bg p-3 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-sm font-medium text-bento-text">Bônus por renovação</p>
-              <p className="text-[11px] text-bento-muted">{usd(renewalValue)} a cada 3 meses, contados da primeira semana paga, para clientes sob responsabilidade deste vendedor.</p>
+              <p className="text-[11px] text-bento-muted">Até 2 bônus por cliente sob responsabilidade deste vendedor, contados da primeira semana paga.</p>
             </div>
             <button type="button" role="switch" aria-checked={renewalEnabled} disabled={savingRenewal}
               onClick={() => changeRenewal(!renewalEnabled)}
@@ -617,7 +657,24 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
               <span className={cn('absolute left-1 top-1 h-4 w-4 rounded-full bg-white transition-transform', renewalEnabled ? 'translate-x-5' : 'translate-x-0')} />
             </button>
           </div>
-          <p className="font-tech text-[10px] text-bento-muted">Exemplo: primeira semana paga em 01/04 → renovações em 01/07, 01/10, 01/01… O lançamento acontece uma única vez em cada data.</p>
+          <div className="grid grid-cols-3 gap-1.5 text-center">
+            <div className="rounded-btn border border-lime/30 bg-lime/5 px-2 py-2">
+              <p className="font-tech text-[10px] uppercase tracking-wide text-bento-muted">1ª renovação</p>
+              <p className="text-sm font-semibold text-bento-text tabular-nums">US$ 50</p>
+              <p className="text-[10px] text-bento-muted">aos 3 meses</p>
+            </div>
+            <div className="rounded-btn border border-lime/30 bg-lime/5 px-2 py-2">
+              <p className="font-tech text-[10px] uppercase tracking-wide text-bento-muted">2ª renovação</p>
+              <p className="text-sm font-semibold text-bento-text tabular-nums">US$ 25</p>
+              <p className="text-[10px] text-bento-muted">aos 6 meses</p>
+            </div>
+            <div className="rounded-btn border border-bento-border/60 px-2 py-2">
+              <p className="font-tech text-[10px] uppercase tracking-wide text-bento-muted">Depois</p>
+              <p className="text-sm font-semibold text-bento-muted">encerra</p>
+              <p className="text-[10px] text-bento-muted">sem bônus</p>
+            </div>
+          </div>
+          <p className="font-tech text-[10px] text-bento-muted">Exemplo: primeira semana paga em 01/04 → US$ 50 na renovação de 01/07 e US$ 25 na de 01/10. A partir de 01/01 o cliente não gera mais bônus. Cada bônus só é liberado depois de 4 semanas pagas a partir da renovação e conta no mês em que a 4ª semana foi paga.</p>
         </div>
 
         {/* Renovações JÁ geradas deste vendedor — editáveis. Marcar "não renovou" estorna o bônus (o valor sai da
@@ -640,7 +697,7 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
             {weeksOfMonth.map(w => (
               <div key={w.id} className="flex items-center justify-between py-2 border-b border-bento-border/40">
                 <div className="min-w-0">
-                  <p className="text-sm text-bento-text truncate">{w.clientName || 'Venda'} <span className="text-bento-muted">· sem {w.numeroSemana}</span></p>
+                  <p className="text-sm text-bento-text truncate">{w.clientName || 'Venda'} <span className="text-bento-muted">· {w.kind === 'sale' ? `sem ${w.numeroSemana}` : weekOriginLabel(w.kind, w.numeroSemana)}</span></p>
                   <p className="font-tech text-[11px] text-bento-muted tabular-nums">{fmtDayMonthYear(w.paidOn)}</p>
                 </div>
                 <div className="text-right flex-none">
@@ -657,9 +714,68 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
         )}
       </Collapsible>
 
+      {/* ── COMISSÃO AVULSA (lançamento manual, do mês em foco) ────────────── */}
+      <Collapsible icon={<Sparkles className="w-4 h-4 text-lime-fg" />} title={<>Comissão avulsa · <span className="capitalize">{monthName(refDate.year, refDate.month)}</span></>}
+        peek={`${adhocOfMonth.length} no mês · ${usd(summary.adhocUsd)}`} open={!!open.avulsa} onToggle={() => toggle('avulsa')}>
+        <p className="text-[11px] text-bento-muted -mt-1">Para qualquer valor fora das regras automáticas (prêmio, ajuste, campanha). Entra no total do mês da data escolhida.</p>
+
+        {!showNewAdhoc && (
+          <button onClick={() => setShowNewAdhoc(true)} className="flex items-center justify-center gap-1.5 w-full bento-btn py-2.5 rounded-btn text-sm font-semibold min-h-[44px]">
+            <Plus className="w-4 h-4" /> Nova comissão avulsa
+          </button>
+        )}
+
+        {showNewAdhoc && (
+          <div className="bg-bento-bg border border-bento-border/60 rounded-btn p-3 space-y-3">
+            <div>
+              <label className="block text-xs font-medium text-bento-dim mb-1">Nome</label>
+              <input value={adhocForm.name} onChange={e => setAdhocForm(p => ({ ...p, name: e.target.value }))} className={inputCls} placeholder="Ex: prêmio meta de novembro" maxLength={120} />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-medium text-bento-dim mb-1">Valor (USD)</label>
+                <input type="number" inputMode="decimal" value={adhocForm.valor} onChange={e => setAdhocForm(p => ({ ...p, valor: e.target.value }))} className={inputCls} placeholder="50" min="0" step="0.01" />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-bento-dim mb-1">Conta em</label>
+                <input type="date" value={adhocForm.paidOn} onChange={e => setAdhocForm(p => ({ ...p, paidOn: e.target.value }))} className={inputCls} />
+              </div>
+            </div>
+            {adhocError && <p className="text-xs text-red-400">{adhocError}</p>}
+            <div className="flex gap-2">
+              <button onClick={() => { setShowNewAdhoc(false); setAdhocError('') }} className="flex-1 border border-bento-border text-bento-dim py-2 rounded-btn text-sm hover:border-lime transition-colors min-h-[44px]">Cancelar</button>
+              <button onClick={addAdhoc} disabled={savingAdhoc} className="flex-1 bento-btn py-2 rounded-btn text-sm font-semibold disabled:opacity-50 min-h-[44px]">{savingAdhoc ? 'Salvando…' : 'Lançar comissão'}</button>
+            </div>
+          </div>
+        )}
+
+        {adhocOfMonth.length === 0
+          ? <p className="text-xs text-bento-muted py-2">Nenhuma comissão avulsa neste mês.</p>
+          : <div className="space-y-1.5">
+              {adhocOfMonth.map(({ deal, week }) => (
+                <div key={deal.id} className="flex items-center justify-between gap-2 bg-bento-bg border border-bento-border/60 rounded-btn px-3 py-2">
+                  <div className="min-w-0">
+                    <p className="text-sm text-bento-text truncate">{deal.clientName || 'Comissão avulsa'}</p>
+                    <p className="font-tech text-[11px] text-bento-muted tabular-nums">{fmtDayMonthYear(week.paidOn)}</p>
+                  </div>
+                  <div className="flex items-center gap-2 flex-none">
+                    <div className="text-right">
+                      <p className="text-sm font-medium text-bento-text tabular-nums">{usd(week.valorUsd)}</p>
+                      <p className="text-[11px] text-bento-muted tabular-nums">{brl(week.valorUsd * week.cotacaoUsdBrl)}</p>
+                    </div>
+                    <button onClick={() => deleteAdhoc(deal)} aria-label="Remover comissão avulsa"
+                      className="p-2 rounded-btn text-bento-muted hover:text-red-400 hover:bg-red-400/10 transition-colors">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>}
+      </Collapsible>
+
       {/* ── VENDAS ────────────────────────────────────────────────────── */}
       <Collapsible icon={<Receipt className="w-4 h-4 text-lime-fg" />} title="Vendas"
-        peek={`${deals.length} venda(s)${semanasPendentes > 0 ? ` · ${semanasPendentes} pend.` : ''}`}
+        peek={`${saleDeals.length} venda(s)${semanasPendentes > 0 ? ` · ${semanasPendentes} pend.` : ''}`}
         open={!!open.vendas} onToggle={() => toggle('vendas')}>
 
         {!showNewDeal && (
@@ -700,10 +816,10 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
           </div>
         )}
 
-        {deals.length === 0
+        {saleDeals.length === 0
           ? <p className="text-xs text-bento-muted py-2">Nenhuma venda lançada ainda.</p>
           : <div className="space-y-2">
-              {deals.map(d => (
+              {saleDeals.map(d => (
                 <DealCard key={d.id} deal={d} weeks={weeks.filter(w => w.dealId === d.id)} statusBusy={statusBusyId === d.id}
                   onMark={(n, paidOn) => markWeek(d, n, paidOn)} onUnmark={unmarkWeek} onEditDate={editWeekDate} onChangeStatus={(s) => changeDealStatus(d, s)}
                   onEditDeal={(patch) => editDeal(d, patch)} onDeleteDeal={() => deleteDeal(d)} />
@@ -713,9 +829,9 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
 
       {/* ── POR CLIENTE: recebido × falta (acumulado por venda — regra 7) ─── */}
       <Collapsible icon={<Users className="w-4 h-4 text-lime-fg" />} title="Por cliente"
-        peek={pending.clientesPendentes > 0 ? `${usd(pending.totalPendenteUsd)} pendente` : `${deals.length} venda(s)`} open={!!open.porCliente} onToggle={() => toggle('porCliente')}
+        peek={pending.clientesPendentes > 0 ? `${usd(pending.totalPendenteUsd)} pendente` : `${saleDeals.length} venda(s)`} open={!!open.porCliente} onToggle={() => toggle('porCliente')}
         headerExtra={<span className="text-[10px] text-bento-muted">acumulado</span>}>
-        {deals.length === 0 ? (
+        {saleDeals.length === 0 ? (
           <p className="text-xs text-bento-muted py-2">Nenhuma venda lançada ainda.</p>
         ) : (
           <div className="space-y-2.5">
@@ -727,7 +843,7 @@ export function CommissionSection({ sellerId, sellerName }: { sellerId: string; 
               </div>
               <span className="font-display text-lg font-bold text-lime-fg tabular-nums flex-none">{usd(pending.totalPendenteUsd)}</span>
             </div>
-            {deals.map(d => {
+            {saleDeals.map(d => {
               const dt = dealTotal(d, weeks)
               // Fallback defensivo: status fora do enum conhecido não derruba a tela (HOTFIX-REMUNERACAO-CRASH).
               const meta = CLIENT_STATUS[d.status] ?? CLIENT_STATUS.em_andamento

@@ -3,7 +3,8 @@
 // Cada comissão (reunião / semana) guarda a cotação CONGELADA da data → histórico imutável.
 
 export type DealStatus = 'em_andamento' | 'interrompido' | 'concluido'
-export type DealKind = 'sale' | 'upgrade' | 'renewal'
+// 'avulsa' = comissão lançada à mão (nome + valor), sem cliente nem semanas: 1 deal + 1 weekly_payment.
+export type DealKind = 'sale' | 'upgrade' | 'renewal' | 'avulsa'
 
 /** Configuração global da cotação USD->BRL (uma linha só no banco). */
 export interface FxConfig {
@@ -70,6 +71,7 @@ export interface MonthlySummary {
   salesCommissionUsd: number
   upgradeBonusUsd: number
   renewalBonusUsd: number
+  adhocUsd: number
   totalUsd: number
   // BRL (exibição): reuniões/semanas pela cotação CONGELADA; salário pela cotação vigente.
   rateUsed: number      // cotação usada p/ converter o salário (não-congelado)
@@ -79,6 +81,7 @@ export interface MonthlySummary {
   salesCommissionBrl: number
   upgradeBonusBrl: number
   renewalBonusBrl: number
+  adhocBrl: number
   totalBrl: number
 }
 

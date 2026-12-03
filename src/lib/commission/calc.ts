@@ -4,7 +4,7 @@
 // data real (semana=paidOn, reunião=metOn). Histórico imutável via cotação congelada.
 
 import type {
-  FxConfig, SalaryPeriod, Meeting, Deal, WeeklyPayment,
+  FxConfig, SalaryPeriod, Meeting, Deal, DealKind, WeeklyPayment,
   MonthlySummary, DealTotal, NextPayout,
   DealWithClient, PendingClientLine, PendingCommissionResult,
 } from './types'
@@ -65,6 +65,7 @@ export function monthlySummary(input: MonthlyInput): MonthlySummary {
   const sales = wks.filter(w => w.kind === 'sale')
   const upgrades = wks.filter(w => w.kind === 'upgrade')
   const renewals = wks.filter(w => w.kind === 'renewal')
+  const adhoc = wks.filter(w => w.kind === 'avulsa')
   const sumUsd = (rows: WeeklyPayment[]) => round2(rows.reduce((s, w) => s + w.valorUsd, 0))
   const sumBrl = (rows: WeeklyPayment[]) => round2(rows.reduce((s, w) => s + w.valorUsd * w.cotacaoUsdBrl, 0))
 
@@ -74,11 +75,11 @@ export function monthlySummary(input: MonthlyInput): MonthlySummary {
     meetingsCount: mtgs.length, meetingsUsd,
     weeksCount: wks.length, weeksUsd,
     salesWeeksCount: sales.length, salesCommissionUsd: sumUsd(sales),
-    upgradeBonusUsd: sumUsd(upgrades), renewalBonusUsd: sumUsd(renewals),
+    upgradeBonusUsd: sumUsd(upgrades), renewalBonusUsd: sumUsd(renewals), adhocUsd: sumUsd(adhoc),
     totalUsd: round2(salaryUsd + meetingsUsd + weeksUsd),
     rateUsed,
     salaryBrl, meetingsBrl, weeksBrl,
-    salesCommissionBrl: sumBrl(sales), upgradeBonusBrl: sumBrl(upgrades), renewalBonusBrl: sumBrl(renewals),
+    salesCommissionBrl: sumBrl(sales), upgradeBonusBrl: sumBrl(upgrades), renewalBonusBrl: sumBrl(renewals), adhocBrl: sumBrl(adhoc),
     totalBrl: round2(salaryBrl + meetingsBrl + weeksBrl),
   }
 }
@@ -177,4 +178,12 @@ export function pendingCommission(deals: DealWithClient[], weeks: WeeklyPayment[
     semanasPendentesTotais: pendentes.reduce((s, l) => s + l.semanasPendentes, 0),
     lines,
   }
+}
+
+/** Rótulo de origem de uma linha de comissão (weekly_payment), igual em todas as telas e PDFs. */
+export function weekOriginLabel(kind: DealKind, numeroSemana: number): string {
+  if (kind === 'upgrade') return `Upgrade · parcela ${numeroSemana}`
+  if (kind === 'renewal') return 'Bônus de renovação'
+  if (kind === 'avulsa') return 'Comissão avulsa'
+  return `Venda · semana ${numeroSemana}`
 }

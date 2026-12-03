@@ -2,7 +2,7 @@ import 'server-only'
 
 import { createClient } from '@/lib/supabase/server'
 import type { RequestContext } from '@/server/context/request-context'
-import { monthlySummary, nextPayoutProjection, pendingCommission } from '@/lib/commission/calc'
+import { monthlySummary, nextPayoutProjection, pendingCommission, weekOriginLabel } from '@/lib/commission/calc'
 import { meetingCommissionCounts } from '@/lib/commission/constants'
 import type { DealKind, DealStatus, DealWithClient, FxConfig, Meeting, MonthlySummary, PendingCommissionResult, SalaryPeriod, WeeklyPayment } from '@/lib/commission/types'
 import { dueDateFor } from '@/lib/commission/actions'
@@ -274,8 +274,7 @@ export async function getMyCompensationView(context: RequestContext): Promise<My
     if (summary.salaryUsd > 0) payments.push({ origem: 'Salário fixo', cliente: null, data: `${key}-01`, valorUsd: summary.salaryUsd, valorBrl: summary.salaryBrl, status: null })
     weeks.filter(w => w.paidOn.slice(0, 7) === key).forEach(w => {
       const d = dealById.get(w.dealId)
-      const origem = w.kind === 'upgrade' ? `Upgrade · parcela ${w.numeroSemana}`
-        : w.kind === 'renewal' ? 'Bônus de renovação' : `Venda · semana ${w.numeroSemana}`
+      const origem = weekOriginLabel(w.kind, w.numeroSemana)
       payments.push({ origem, cliente: d?.client_name ?? null, data: w.paidOn, valorUsd: w.valorUsd, valorBrl: round2(w.valorUsd * w.cotacaoUsdBrl), status: d?.status ?? null })
     })
     meetings.filter(mm2 => mm2.metOn.slice(0, 7) === key).forEach(mm2 => {
@@ -290,10 +289,7 @@ export async function getMyCompensationView(context: RequestContext): Promise<My
   // cálculo novo, nenhuma segunda fonte. Se o card e a lista divergissem, seria bug de duplicação.
   const monthKey = `${y}-${pad2(m)}`
   const nomeCliente = (dealId: string) => dealById.get(dealId)?.client_name ?? null
-  const rotuloSemana = (w: WeeklyPayment) =>
-    w.kind === 'upgrade' ? `Upgrade · parcela ${w.numeroSemana}`
-      : w.kind === 'renewal' ? 'Bônus de renovação'
-        : `Venda · semana ${w.numeroSemana}`
+  const rotuloSemana = (w: WeeklyPayment) => weekOriginLabel(w.kind, w.numeroSemana)
 
   // Só o que ENTROU: semana recebida tem paid_on; reunião elegível tem met_on. Ordena do mais recente.
   const recentesPrimeiro = (a: CompSourceLine, b: CompSourceLine) => (b.data ?? '').localeCompare(a.data ?? '')
@@ -459,10 +455,7 @@ export async function getMyCompensationMonth(
 
   const noMes = <T,>(arr: T[], dataDe: (x: T) => string) => arr.filter(x => dataDe(x).slice(0, 7) === monthKey)
   const nomeCliente = (dealId: string) => dealById.get(dealId)?.client_name ?? null
-  const rotuloSemana = (w: WeeklyPayment) =>
-    w.kind === 'upgrade' ? `Upgrade · parcela ${w.numeroSemana}`
-      : w.kind === 'renewal' ? 'Bônus de renovação'
-        : `Venda · semana ${w.numeroSemana}`
+  const rotuloSemana = (w: WeeklyPayment) => weekOriginLabel(w.kind, w.numeroSemana)
 
   const semanasDoMes = noMes(weeks, w => w.paidOn)
   const reunioesDoMes = noMes(meetings, m2 => m2.metOn)

@@ -45,8 +45,10 @@ export async function addSalaryAction(input: { sellerId: string; valorUsd: numbe
   return { data: (data as Row) ?? null, error: toActionError(error) }
 }
 
-// Renovação trimestral: configuração individual do vendedor. O valor é fixo em US$50 por regra de negócio;
-// esta ação controla apenas se o vendedor está ou não elegível.
+// Renovação trimestral: configuração individual do vendedor. Os valores são fixos por regra de negócio e vivem
+// no banco (process_due_renewals): 1ª renovação US$50, 2ª renovação US$25, e o bônus encerra para aquele
+// cliente. Esta ação controla apenas se o vendedor está ou não elegível (renewal_bonus_value fica 50 só como
+// registro legado da 1ª renovação).
 export async function updateRenewalBonusAction(sellerId: string, enabled: boolean): Promise<{ error: WriteError }> {
   const g = await guardFinanceAdmin()
   if (!g.context) return { error: g.error }
@@ -106,6 +108,59 @@ export async function updateUpgradeCommissionAction(sellerId: string, enabled: b
     ? await supabase.from('collaborator_compensation_settings').update(payload).eq('id', current.id).eq('team_id', teamId)
     : await supabase.from('collaborator_compensation_settings').insert(payload)
   return { error: toActionError(result.error) }
+}
+
+// ── Comissão AVULSA (lançamento manual: nome + valor + data) ─────────────────────────────────────────
+// Mesmo desenho do bônus de renovação: 1 deal (kind='avulsa', sem cliente, já 'concluido') + 1 weekly_payment
+// com a data em que conta. Assim entra sozinha no total do mês, na Minha Remuneração e nos PDFs, sem uma
+// segunda fonte de comissão. Os dois inserts não são atômicos: se o pagamento falhar, o deal é apagado.
+export async function createAdhocCommissionAction(input: {
+  sellerId: string; name: string; valorUsd: number; paidOn: string; rate: number
+}): Promise<{ deal: Row | null; week: Row | null; error: WriteError }> {
+  const g = await guardFinanceAdmin()
+  if (!g.context) return { deal: null, week: null, error: g.error }
+  const name = input.name.trim()
+  if (!name) return { deal: null, week: null, error: { message: 'Informe o nome da comissão.' } }
+  if (!(input.valorUsd > 0)) return { deal: null, week: null, error: { message: 'Informe um valor maior que zero.' } }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.paidOn)) return { deal: null, week: null, error: { message: 'Data inválida.' } }
+  if (!(input.rate > 0)) return { deal: null, week: null, error: { message: 'Cotação indisponível — tente de novo.' } }
+  const supabase = createClient()
+  const teamId = g.context.activeTeamId
+  if (!teamId) return { deal: null, week: null, error: { message: 'Equipe ativa não encontrada.' } }
+  const { data: seller } = await supabase.from('sellers').select('id').eq('id', input.sellerId).eq('team_id', teamId).maybeSingle()
+  if (!seller) return { deal: null, week: null, error: { message: 'Vendedor não encontrado nesta equipe.' } }
+
+  const valor = Math.round(input.valorUsd * 100) / 100
+  const { data: deal, error: dealError } = await supabase.from('deals').insert({
+    seller_id: input.sellerId, client_id: null, client_name: name,
+    valor_total_usd: valor, teto_semanas: 1, valor_por_semana_usd: valor,
+    status: 'concluido', data_fechamento: input.paidOn, kind: 'avulsa', team_id: teamId,
+  }).select('id, seller_id, client_name, valor_total_usd, teto_semanas, valor_por_semana_usd, status, data_fechamento, kind').single()
+  if (dealError || !deal) return { deal: null, week: null, error: toActionError(dealError) ?? { message: 'Não foi possível lançar a comissão.' } }
+
+  const { data: week, error: weekError } = await supabase.from('weekly_payments').insert({
+    deal_id: deal.id, numero_semana: 1, valor_usd: valor, paid_on: input.paidOn, cotacao_usd_brl: input.rate, team_id: teamId,
+  }).select('id, deal_id, numero_semana, valor_usd, paid_on, cotacao_usd_brl').single()
+  if (weekError || !week) {
+    await supabase.from('deals').delete().eq('id', deal.id).eq('team_id', teamId)
+    return { deal: null, week: null, error: toActionError(weekError) ?? { message: 'Não foi possível lançar a comissão.' } }
+  }
+  return { deal: deal as Row, week: week as Row, error: null }
+}
+
+// Remove uma comissão avulsa (o pagamento cai junto, por FK cascade). Só apaga deal kind='avulsa' —
+// nunca uma venda, upgrade ou renovação por engano.
+export async function deleteAdhocCommissionAction(dealId: string): Promise<{ error: WriteError }> {
+  const g = await guardFinanceAdmin()
+  if (!g.context) return { error: g.error }
+  const supabase = createClient()
+  const teamId = g.context.activeTeamId
+  if (!teamId) return { error: { message: 'Equipe ativa não encontrada.' } }
+  const { data, error } = await supabase.from('deals').delete()
+    .eq('id', dealId).eq('kind', 'avulsa').eq('team_id', teamId).select('id')
+  if (error) return { error: toActionError(error) }
+  if (!data?.length) return { error: { message: 'Comissão avulsa não encontrada nesta equipe.' } }
+  return { error: null }
 }
 
 // ── deals ────────────────────────────────────────────────────────────────────────────────────────────

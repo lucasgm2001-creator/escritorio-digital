@@ -1,3 +1,7 @@
+-- ⚠️ SUBSTITUÍDA por 20261203120000_renewal_bonus_50_25_e_comissao_avulsa.sql — NÃO RODAR.
+-- Aquela inclui tudo daqui já com a regra 50/25. Rodar esta DEPOIS dela voltaria o bônus fixo de US$50.
+-- (O bônus do Antonio já foi confirmado em 01/12 pelo process_due_renewals.)
+--
 -- BÔNUS DE RENOVAÇÃO: requalificar NA HORA quando as 4 semanas voltam a estar pagas.
 --
 -- Caso real (01/12/2026): Antonio (vendedor Lucas, renovação em 31/10). Em 30/11 as semanas 17 e 18 foram
